@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+
+/**
+ * Script CLI para sincronizar datos de la API Football
+ * 
+ * Uso:
+ *   node src/scripts/syncData.js analyze              - Analizar estado de datos
+ *   node src/scripts/syncData.js status               - Ver estado real de la API
+ *   node src/scripts/syncData.js intelligent          - Sincronización inteligente
+ *   node src/scripts/syncData.js teams                - Sincronizar equipos y jugadores
+ *   node src/scripts/syncData.js fixtures             - Sincronizar fixtures
+ *   node src/scripts/syncData.js fixture-stats <id>   - Sincronizar stats de un fixture
+ *   node src/scripts/syncData.js fixture-events <id>  - Sincronizar eventos de un fixture
+ *   node src/scripts/syncData.js calculate-points <id> - Calcular puntos desde eventos
+ *   node src/scripts/syncData.js process-events       - Procesar todos los fixtures con eventos
+ */
+
+require('dotenv').config();
+const dataCompletionService = require('../services/dataCompletionService');
+const apiFootballService = require('../services/apiFootballService');
+const eventsPointsService = require('../services/eventsPointsService');
+const { logger } = require('../utils/logger');
+
+const command = process.argv[2];
+const arg = process.argv[3];
+
+async function main() {
+  try {
+    console.log('\n🏈 Fantasy Football - Data Sync Tool\n');
+    console.log('═'.repeat(60));
+
+    switch (command) {
+      case 'status':
+        console.log('\n📡 Consultando estado real de la API...\n');
+        const realStatus = await apiFootballService.getRealApiStatus();
+        
+        console.log('📊 API FOOTBALL STATUS:');
+        console.log('─'.repeat(60));
+        console.log(`\n👤 Cuenta:`);
+        console.log(`   ├─ Nombre: ${realStatus.account.name}`);
+        console.log(`   └─ Email: ${realStatus.account.email}`);
+        console.log(`\n📦 Suscripción:`);
+        console.log(`   ├─ Plan: ${realStatus.subscription.plan}`);
+        console.log(`   ├─ Estado: ${realStatus.subscription.active ? '✅ Activa' : '❌ Inactiva'}`);
+        console.log(`   └─ Vence: ${new Date(realStatus.subscription.endDate).toLocaleDateString()}`);
+        console.log(`\n🔌 Llamadas API:`);
+        console.log(`   ├─ Usadas: ${realStatus.requests.current}`);
+        console.log(`   ├─ Límite: ${realStatus.requests.limit}`);
+        console.log(`   ├─ Restantes: ${realStatus.requests.remaining}`);
+        console.log(`   └─ Porcentaje usado: ${((realStatus.requests.current / realStatus.requests.limit) * 100).toFixed(1)}%`);
+        
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'analyze':
+        console.log('\n📊 Analizando estado de datos...\n');
+        const analysis = await dataCompletionService.analyzeDataStatus();
+        
+        console.log('📈 ESTADO DE DATOS:');
+        console.log('─'.repeat(60));
+        console.log(`\n🏟️  Equipos: ${analysis.teams.count} (${analysis.teams.status})`);
+        console.log(`👥 Jugadores: ${analysis.players.count} de ~${analysis.players.estimated} estimados (${analysis.players.status})`);
+        console.log(`   └─ Faltan aproximadamente: ${analysis.players.missing} jugadores`);
+        console.log(`\n⚽ Fixtures:`);
+        console.log(`   ├─ Total: ${analysis.fixtures.total}`);
+        console.log(`   ├─ Finalizados: ${analysis.fixtures.finished}`);
+        console.log(`   ├─ Con estadísticas: ${analysis.fixtures.withPlayerStats}`);
+        console.log(`   ├─ Con eventos: ${analysis.fixtures.withEvents}`);
+        console.log(`   └─ Sin estadísticas: ${analysis.fixtures.missingStats}`);
+        
+        if (analysis.pendingWork.fixtures.length > 0) {
+          console.log(`\n⏳ TRABAJO PENDIENTE:`);
+          console.log(`   Fixtures sin estadísticas: ${analysis.pendingWork.fixtures.length}`);
+          console.log(`\n   Últimos 5 fixtures pendientes:`);
+          analysis.pendingWork.fixtures.slice(0, 5).forEach(f => {
+            console.log(`   - Fixture ${f.apiId} (${new Date(f.date).toLocaleDateString()}) - ${f.round}`);
+          });
+        }
+        
+        // Verificar API calls disponibles
+        const apiStatus = await apiFootballService.getRemainingCalls();
+        console.log(`\n🔌 API STATUS:`);
+        if (apiStatus.unlimited) {
+          console.log('   ✓ Plan: UNLIMITED');
+        } else {
+          console.log(`   ├─ Usadas hoy: ${apiStatus.used}/${apiStatus.limit}`);
+          console.log(`   ├─ Disponibles: ${apiStatus.remaining}`);
+          console.log(`   └─ Reinicio: ${new Date(apiStatus.resetTime).toLocaleString()}`);
+        }
+        
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'intelligent':
+        console.log('\n🧠 Iniciando sincronización inteligente...\n');
+        console.log('Esta operación optimiza el uso de llamadas a la API');
+        console.log('priorizando los datos más importantes.\n');
+        
+        console.log('📡 Iniciando sincronización...');
+        console.log('\nNota: Límite diario son 100 llamadas\n');
+        
+        const result = await dataCompletionService.intelligentSync({
+          maxApiCalls: 80,
+          prioritizePlayers: true,
+          prioritizeRecentFixtures: true
+        });
+        
+        console.log('✅ SINCRONIZACIÓN COMPLETADA\n');
+        console.log('📊 RESULTADOS:');
+        console.log('─'.repeat(60));
+        console.log(`   ├─ Equipos sincronizados: ${result.results.teams}`);
+        console.log(`   ├─ Jugadores sincronizados: ${result.results.players}`);
+        console.log(`   ├─ Fixtures sincronizados: ${result.results.fixtures}`);
+        console.log(`   ├─ Estadísticas de jugadores: ${result.results.playerStats}`);
+        console.log(`   └─ Eventos sincronizados: ${result.results.events}`);
+        console.log(`\n🔌 API Calls usadas: ${result.apiCallsUsed}/${result.apiCallsAvailable}`);
+        
+        if (result.nextSteps.length > 0) {
+          console.log(`\n📋 PRÓXIMOS PASOS:`);
+          result.nextSteps.forEach((step, i) => {
+            console.log(`   ${i + 1}. ${step}`);
+          });
+        }
+        
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'teams':
+        console.log('\n🏟️  Sincronizando equipos y jugadores...\n');
+        console.log('⚠️  ADVERTENCIA: Esta operación consume muchas llamadas API');
+        console.log('   (1 para equipos + 1 por cada equipo para jugadores)\n');
+        
+        const teamsResult = await dataCompletionService.syncAllTeamsAndPlayers();
+        
+        console.log('✅ SINCRONIZACIÓN COMPLETADA\n');
+        console.log(`   ├─ Equipos: ${teamsResult.teams}`);
+        console.log(`   └─ Jugadores: ${teamsResult.players}`);
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'fixtures':
+        console.log('\n⚽ Sincronizando fixtures...\n');
+        
+        const fixturesResult = await dataCompletionService.syncAllFixtures();
+        
+        console.log('✅ SINCRONIZACIÓN COMPLETADA\n');
+        console.log(`   └─ Fixtures: ${fixturesResult.fixtures}`);
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'fixture-stats':
+        if (!arg) {
+          console.log('❌ ERROR: Debes proporcionar el ID del fixture');
+          console.log('   Uso: node src/scripts/syncData.js fixture-stats <fixture_api_id>');
+          process.exit(1);
+        }
+        
+        console.log(`\n📊 Sincronizando estadísticas del fixture ${arg}...\n`);
+        
+        const statsResult = await dataCompletionService.syncFixturePlayerStats(parseInt(arg));
+        
+        console.log('✅ SINCRONIZACIÓN COMPLETADA\n');
+        console.log(`   └─ Estadísticas de jugadores: ${statsResult.stats}`);
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'fixture-events':
+        if (!arg) {
+          console.log('❌ ERROR: Debes proporcionar el ID del fixture');
+          console.log('   Uso: node src/scripts/syncData.js fixture-events <fixture_api_id>');
+          process.exit(1);
+        }
+        
+        console.log(`\n⚡ Sincronizando eventos del fixture ${arg}...\n`);
+        
+        const eventsResult = await dataCompletionService.syncFixtureEvents(parseInt(arg));
+        
+        console.log('✅ SINCRONIZACIÓN COMPLETADA\n');
+        console.log(`   └─ Eventos: ${eventsResult.events}`);
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'calculate-points':
+        if (!arg) {
+          console.log('❌ ERROR: Debes proporcionar el ID del fixture');
+          console.log('   Uso: node src/scripts/syncData.js calculate-points <fixture_api_id>');
+          process.exit(1);
+        }
+        
+        console.log(`\n🎯 Calculando puntos fantasy desde eventos del fixture ${arg}...\n`);
+        
+        const { prisma } = require('../utils/database');
+        const fixtureDb = await prisma.fixture.findUnique({
+          where: { apiId: parseInt(arg) },
+          include: { homeTeam: true, awayTeam: true }
+        });
+        
+        if (!fixtureDb) {
+          console.log('❌ ERROR: Fixture no encontrado en la base de datos');
+          process.exit(1);
+        }
+        
+        console.log(`📊 ${fixtureDb.homeTeam.name} ${fixtureDb.homeScore}-${fixtureDb.awayScore} ${fixtureDb.awayTeam.name}`);
+        console.log(`📅 ${new Date(fixtureDb.date).toLocaleDateString()}\n`);
+        
+        const pointsResult = await eventsPointsService.calculatePointsFromEvents(fixtureDb.id);
+        
+        console.log('✅ CÁLCULO COMPLETADO\n');
+        console.log('📊 RESUMEN:');
+        console.log('─'.repeat(60));
+        console.log(`   ├─ Jugadores procesados: ${pointsResult.playersProcessed}`);
+        console.log(`   ├─ Eventos totales: ${pointsResult.totalEvents}`);
+        console.log(`   └─ Eventos enriquecidos con IA: ${pointsResult.enrichedEvents}`);
+        
+        if (pointsResult.players.length > 0) {
+          console.log(`\n👥 TOP 5 JUGADORES:`);
+          const topPlayers = pointsResult.players.sort((a, b) => b.points - a.points).slice(0, 5);
+          topPlayers.forEach((p, i) => {
+            console.log(`   ${i + 1}. ${p.playerName} (${p.position}) - ${p.points} pts`);
+            console.log(`      ⚽ ${p.goals} goles | 🟨 ${p.yellowCards} TA | 🟥 ${p.redCards} TR | ⏱️ ${p.minutesPlayed}'`);
+          });
+        }
+        
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      case 'process-events':
+        console.log('\n🎯 Procesando todos los fixtures con eventos...\n');
+        
+        const { prisma: prisma2 } = require('../utils/database');
+        
+        // Obtener fixtures finalizados con eventos pero sin stats
+        const fixturesWithEvents = await prisma2.fixture.findMany({
+          where: {
+            status: 'FT',
+            events: {
+              some: {}
+            }
+          },
+          include: {
+            _count: {
+              select: { 
+                events: true,
+                playerStats: true
+              }
+            },
+            homeTeam: { select: { name: true } },
+            awayTeam: { select: { name: true } }
+          },
+          orderBy: { date: 'desc' },
+          take: 20 // Procesar los 20 más recientes
+        });
+        
+        console.log(`📋 Encontrados ${fixturesWithEvents.length} fixtures para procesar\n`);
+        
+        const fixtureIds = fixturesWithEvents.map(f => f.id);
+        const batchResult = await eventsPointsService.processMultipleFixtures(fixtureIds);
+        
+        console.log('✅ PROCESAMIENTO COMPLETADO\n');
+        console.log('📊 RESUMEN:');
+        console.log('─'.repeat(60));
+        console.log(`   ├─ Total procesados: ${batchResult.total}`);
+        console.log(`   ├─ Exitosos: ${batchResult.successful}`);
+        console.log(`   └─ Fallidos: ${batchResult.failed}`);
+        
+        console.log('\n' + '═'.repeat(60));
+        break;
+
+      default:
+        console.log('❌ Comando no reconocido\n');
+        console.log('📖 USO:');
+        console.log('─'.repeat(60));
+        console.log('   node src/scripts/syncData.js status');
+        console.log('   node src/scripts/syncData.js analyze');
+        console.log('   node src/scripts/syncData.js intelligent');
+        console.log('   node src/scripts/syncData.js teams');
+        console.log('   node src/scripts/syncData.js fixtures');
+        console.log('   node src/scripts/syncData.js fixture-stats <id>');
+        console.log('   node src/scripts/syncData.js fixture-events <id>');
+        console.log('   node src/scripts/syncData.js calculate-points <id>');
+        console.log('   node src/scripts/syncData.js process-events');
+        console.log('   node src/scripts/syncData.js fixture-events <id>');
+        console.log('\n' + '═'.repeat(60));
+        process.exit(1);
+    }
+
+    console.log('\n✨ Operación completada exitosamente\n');
+    process.exit(0);
+  } catch (error) {
+    console.error('\n❌ ERROR:', error.message);
+    logger.error('Sync script error:', error);
+    process.exit(1);
+  }
+}
+
+// Manejo de cierre graceful
+process.on('SIGINT', () => {
+  console.log('\n\n⚠️  Operación cancelada por el usuario');
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  console.log('\n\n⚠️  Operación terminada');
+  process.exit(0);
+});
+
+main();

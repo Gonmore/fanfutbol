@@ -1,0 +1,613 @@
+/**
+ * Script para sincronizar contador de API y llenar base de datos
+ * 
+ * Este script:
+ * 1. Sincroniza el contador local con el servidor de API-Football
+ * 2. Llena la base de datos con datos iniciales necesarios
+ * 3. Realiza testing de los endpoints implementados
+ */
+
+const { PrismaClient } = require('@prisma/client');
+const apiFootballService = require('../services/apiFootballService');
+const ApiStatusService = require('../services/apiStatusService');
+const CompetitionConfigService = require('../services/competitionConfigService');
+const dataCompletionService = require('../services/dataCompletionService');
+const { logger } = require('../utils/logger');
+
+const prisma = new PrismaClient();
+
+class DatabaseSyncAndFill {
+  constructor() {
+    this.apiStatusService = new ApiStatusService();
+    this.competitionConfigService = new CompetitionConfigService();
+    this.dataCompletionService = dataCompletionService; // Singleton ya instanciado
+    this.leagueId = parseInt(process.env.LEAGUE_ID || '344');
+    this.season = parseInt(process.env.SEASON || '2025');
+    this.results = {
+      apiSync: null,
+      competitionType: null,
+      teams: null,
+      fixtures: null,
+      players: null,
+      errors: []
+    };
+  }
+
+  /**
+   * PASO 1: Sincronizar contador de API con servidor
+   */
+  async syncApiCounter() {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 1: SINCRONIZACIÓN DE CONTADOR DE API           ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    try {
+      // Obtener estado real de la API (llamada gratuita al endpoint /status)
+      console.log('📡 Consultando estado real del servidor API-Football...');
+      const realStatus = await this.apiStatusService.getApiStatus();
+
+      if (!realStatus.success) {
+        console.log('⚠️  No se pudo obtener estado real de la API');
+        console.log('   Usando estimación local...\n');
+        
+        const localStatus = await apiFootballService.getApiStatus();
+        this.results.apiSync = {
+          success: false,
+          source: 'local',
+          used: localStatus.current || localStatus.used,
+          remaining: localStatus.remaining,
+          total: localStatus.limit
+        };
+        return this.results.apiSync;
+      }
+
+      console.log('✅ Estado real obtenido del servidor\n');
+      console.log('📊 Información del servidor:');
+      console.log(`   Total de llamadas: ${realStatus.data.limit}`);
+      console.log(`   Llamadas usadas:   ${realStatus.data.current}`);
+      console.log(`   Llamadas restantes: ${realStatus.data.remaining}`);
+      console.log(`   Última actualización: ${realStatus.data.lastUpdated}\n`);
+
+      // Comparar con contador local
+      const today = new Date();
+      const startOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const endOfDay = new Date(startOfDay);
+      endOfDay.setDate(endOfDay.getDate() + 1);
+
+      const localCalls = await prisma.apiCallLog.aggregate({
+        where: {
+          date: {
+            gte: startOfDay,
+            lt: endOfDay
+          }
+        },
+        _sum: {
+          callsUsed: true
+        }
+      });
+
+      const localUsed = localCalls._sum.callsUsed || 0;
+      const apiUsed = realStatus.data.current;
+      const difference = apiUsed - localUsed;
+
+      console.log('🔍 Comparación con contador local:');
+      console.log(`   Contador local:    ${localUsed} llamadas`);
+      console.log(`   Contador API:      ${apiUsed} llamadas`);
+      console.log(`   Diferencia:        ${difference} llamadas`);
+
+      if (difference !== 0) {
+        console.log(`\n⚠️  Los contadores están desincronizados (diferencia: ${difference})`);
+        console.log('🔧 Ajustando contador local...\n');
+
+        // Crear entrada de ajuste en el log
+        if (difference > 0) {
+          await prisma.apiCallLog.create({
+            data: {
+              endpoint: '/status/sync-adjustment',
+              method: 'SYNC',
+              status: 200,
+              callsUsed: difference,
+              date: new Date()
+            }
+          });
+          console.log(`✅ Contador local ajustado: +${difference} llamadas`);
+        } else {
+          console.log('ℹ️  Contador local está adelantado (esto es normal si se reinició la API)');
+          console.log('   No se requiere ajuste.');
+        }
+      } else {
+        console.log('\n✅ Contadores sincronizados correctamente');
+      }
+
+      this.results.apiSync = {
+        success: true,
+        source: 'api',
+        serverUsed: apiUsed,
+        localUsed: localUsed,
+        difference: difference,
+        remaining: realStatus.data.remaining,
+        synchronized: difference === 0
+      };
+
+      console.log('\n' + '─'.repeat(60) + '\n');
+      return this.results.apiSync;
+
+    } catch (error) {
+      console.error('❌ Error sincronizando contador:', error.message);
+      this.results.errors.push({ step: 'API Sync', error: error.message });
+      throw error;
+    }
+  }
+
+  /**
+   * PASO 2: Obtener y cachear tipo de competición
+   */
+  async fetchCompetitionType() {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 2: OBTENER TIPO DE COMPETICIÓN                 ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    try {
+      console.log('🏆 Obteniendo información de la liga desde API...');
+      console.log(`   Liga ID: ${this.leagueId}`);
+      console.log(`   Temporada: ${this.season}\n`);
+
+      const competitionType = await this.competitionConfigService.detectCompetitionType();
+
+      console.log('📋 Tipo de competición detectado:');
+      console.log(`   Tipo: ${competitionType.type}`);
+      console.log(`   Tipo API: ${competitionType.apiType || 'N/A'}`);
+      console.log(`   Descripción: ${competitionType.description}`);
+      console.log(`   Fuente: ${competitionType.source === 'api' ? '🌐 API' : '💾 Inferencia local'}`);
+
+      if (competitionType.phases) {
+        console.log('\n   Fases detectadas:');
+        if (competitionType.phases.apertura) console.log('   ✓ Apertura');
+        if (competitionType.phases.clausura) console.log('   ✓ Clausura');
+      }
+
+      this.results.competitionType = competitionType;
+
+      console.log('\n' + '─'.repeat(60) + '\n');
+      return competitionType;
+
+    } catch (error) {
+      console.error('❌ Error obteniendo tipo de competición:', error.message);
+      this.results.errors.push({ step: 'Competition Type', error: error.message });
+      throw error;
+    }
+  }
+
+  /**
+   * PASO 3: Llenar equipos
+   */
+  async fillTeams() {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 3: LLENAR EQUIPOS DE LA LIGA                   ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    try {
+      // Verificar si ya existen equipos
+      const existingTeams = await prisma.team.count();
+      console.log(`📊 Equipos existentes en BD: ${existingTeams}\n`);
+
+      if (existingTeams > 0) {
+        console.log('ℹ️  Ya existen equipos en la base de datos');
+        const shouldUpdate = true; // En producción, preguntar al usuario
+        
+        if (!shouldUpdate) {
+          console.log('⏭️  Saltando llenado de equipos\n');
+          this.results.teams = { skipped: true, count: existingTeams };
+          return this.results.teams;
+        }
+        console.log('🔄 Actualizando equipos existentes...\n');
+      }
+
+      console.log('📡 Obteniendo equipos desde API...');
+      const result = await this.dataCompletionService.syncAllTeamsAndPlayers();
+
+      if (result.success) {
+        console.log(`✅ Equipos procesados: ${result.teamsProcessed || 0}`);
+        console.log(`   Actualizados: ${result.updated || 0}`);
+        console.log(`   Creados: ${result.created || 0}`);
+        if (result.errors) {
+          console.log(`   ⚠️  Errores: ${result.errors}`);
+        }
+      }
+
+      const finalCount = await prisma.team.count();
+      console.log(`\n📊 Total de equipos en BD: ${finalCount}`);
+
+      this.results.teams = {
+        success: true,
+        count: finalCount,
+        processed: result.teamsProcessed,
+        created: result.created,
+        updated: result.updated
+      };
+
+      console.log('\n' + '─'.repeat(60) + '\n');
+      return this.results.teams;
+
+    } catch (error) {
+      console.error('❌ Error llenando equipos:', error.message);
+      this.results.errors.push({ step: 'Fill Teams', error: error.message });
+      throw error;
+    }
+  }
+
+  /**
+   * PASO 4: Llenar fixtures (partidos)
+   */
+  async fillFixtures() {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 4: LLENAR FIXTURES (PARTIDOS)                  ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    try {
+      const existingFixtures = await prisma.fixture.count();
+      console.log(`📊 Fixtures existentes en BD: ${existingFixtures}\n`);
+
+      if (existingFixtures > 0) {
+        console.log('ℹ️  Ya existen fixtures en la base de datos');
+        console.log('🔄 Actualizando fixtures...\n');
+      }
+
+      console.log('📡 Obteniendo fixtures desde API...');
+      const result = await this.dataCompletionService.syncAllFixtures();
+
+      if (result.success) {
+        console.log(`✅ Fixtures procesados: ${result.fixturesProcessed || 0}`);
+        console.log(`   Actualizados: ${result.updated || 0}`);
+        console.log(`   Creados: ${result.created || 0}`);
+        if (result.errors) {
+          console.log(`   ⚠️  Errores: ${result.errors}`);
+        }
+      }
+
+      const finalCount = await prisma.fixture.count();
+      console.log(`\n📊 Total de fixtures en BD: ${finalCount}`);
+
+      // Mostrar estadísticas de fixtures por estado
+      const fixturesByStatus = await prisma.fixture.groupBy({
+        by: ['status'],
+        _count: true
+      });
+
+      console.log('\n📋 Fixtures por estado:');
+      for (const status of fixturesByStatus) {
+        console.log(`   ${status.status}: ${status._count}`);
+      }
+
+      this.results.fixtures = {
+        success: true,
+        count: finalCount,
+        processed: result.fixturesProcessed,
+        byStatus: fixturesByStatus
+      };
+
+      console.log('\n' + '─'.repeat(60) + '\n');
+      return this.results.fixtures;
+
+    } catch (error) {
+      console.error('❌ Error llenando fixtures:', error.message);
+      this.results.errors.push({ step: 'Fill Fixtures', error: error.message });
+      throw error;
+    }
+  }
+
+  /**
+   * PASO 5: Llenar jugadores (OPCIONAL - consume muchas llamadas)
+   */
+  async fillPlayers(teamLimit = 3) {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 5: LLENAR JUGADORES (OPCIONAL)                 ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    try {
+      const existingPlayers = await prisma.player.count();
+      console.log(`📊 Jugadores existentes en BD: ${existingPlayers}\n`);
+
+      const apiStatus = await apiFootballService.getApiStatus();
+      console.log(`📡 Llamadas restantes: ${apiStatus.remaining}/${apiStatus.limit}\n`);
+
+      if (apiStatus.remaining < 10) {
+        console.log('⚠️  Pocas llamadas restantes. Saltando llenado de jugadores.');
+        console.log('   (Cada equipo consume 1 llamada a la API)\n');
+        this.results.players = { skipped: true, reason: 'Low API calls remaining' };
+        return this.results.players;
+      }
+
+      console.log(`ℹ️  Procesando jugadores de ${teamLimit} equipos`);
+      console.log(`   (Esto consumirá aproximadamente ${teamLimit} llamadas)\n`);
+
+      const teams = await prisma.team.findMany({
+        take: teamLimit,
+        select: { id: true, apiId: true, name: true }
+      });
+
+      let totalProcessed = 0;
+      let totalCreated = 0;
+
+      for (const team of teams) {
+        console.log(`⚽ Procesando jugadores de ${team.name}...`);
+        
+        try {
+          const result = await this.dataCompletionService.completePlayersForTeam(team.apiId, this.season);
+          
+          if (result.success) {
+            console.log(`   ✅ Procesados: ${result.playersProcessed || 0}`);
+            totalProcessed += result.playersProcessed || 0;
+            totalCreated += result.created || 0;
+          }
+        } catch (error) {
+          console.log(`   ⚠️  Error: ${error.message}`);
+        }
+      }
+
+      const finalCount = await prisma.player.count();
+      console.log(`\n📊 Total de jugadores en BD: ${finalCount}`);
+
+      this.results.players = {
+        success: true,
+        count: finalCount,
+        processed: totalProcessed,
+        created: totalCreated,
+        teamsProcessed: teams.length
+      };
+
+      console.log('\n' + '─'.repeat(60) + '\n');
+      return this.results.players;
+
+    } catch (error) {
+      console.error('❌ Error llenando jugadores:', error.message);
+      this.results.errors.push({ step: 'Fill Players', error: error.message });
+      throw error;
+    }
+  }
+
+  /**
+   * PASO 6: Testing de endpoints
+   */
+  async testEndpoints() {
+    console.log('\n╔═══════════════════════════════════════════════════════╗');
+    console.log('║  PASO 6: TESTING DE ENDPOINTS                        ║');
+    console.log('╚═══════════════════════════════════════════════════════╝\n');
+
+    const tests = [];
+
+    try {
+      // Test 1: Configuración de competición
+      console.log('🧪 Test 1: GET /api/competitions/config');
+      try {
+        const config = await this.competitionConfigService.getCompetitionConfig();
+        console.log('   ✅ Configuración obtenida');
+        console.log(`      Tipo: ${config.competitionType.type}`);
+        console.log(`      Total fechas: ${config.totalRounds}`);
+        console.log(`      Fecha actual: ${config.currentRound?.name || 'N/A'}`);
+        tests.push({ name: 'Competition Config', status: 'PASSED' });
+      } catch (error) {
+        console.log(`   ❌ Error: ${error.message}`);
+        tests.push({ name: 'Competition Config', status: 'FAILED', error: error.message });
+      }
+
+      console.log('');
+
+      // Test 2: Total de fechas
+      console.log('🧪 Test 2: GET /api/competitions/rounds');
+      try {
+        const rounds = await this.competitionConfigService.getTotalRounds();
+        console.log('   ✅ Fechas obtenidas');
+        console.log(`      Total: ${rounds.total}`);
+        console.log(`      Apertura: ${rounds.byPhase.apertura}`);
+        console.log(`      Clausura: ${rounds.byPhase.clausura}`);
+        tests.push({ name: 'Total Rounds', status: 'PASSED' });
+      } catch (error) {
+        console.log(`   ❌ Error: ${error.message}`);
+        tests.push({ name: 'Total Rounds', status: 'FAILED', error: error.message });
+      }
+
+      console.log('');
+
+      // Test 3: Fecha actual
+      console.log('🧪 Test 3: GET /api/competitions/current-round');
+      try {
+        const currentRound = await this.competitionConfigService.getCurrentRound();
+        if (currentRound) {
+          console.log('   ✅ Fecha actual obtenida');
+          console.log(`      Nombre: ${currentRound.name}`);
+          console.log(`      Estado: ${currentRound.status}`);
+        } else {
+          console.log('   ℹ️  No hay fecha activa actualmente');
+        }
+        tests.push({ name: 'Current Round', status: 'PASSED' });
+      } catch (error) {
+        console.log(`   ❌ Error: ${error.message}`);
+        tests.push({ name: 'Current Round', status: 'FAILED', error: error.message });
+      }
+
+      console.log('');
+
+      // Test 4: Estado de API
+      console.log('🧪 Test 4: Estado de API sincronizado');
+      try {
+        const apiStatus = await this.apiStatusService.getApiStatus();
+        console.log('   ✅ Estado obtenido');
+        console.log(`      Usadas: ${apiStatus.current}`);
+        console.log(`      Restantes: ${apiStatus.remaining}`);
+        console.log(`      Límite: ${apiStatus.limit}`);
+        tests.push({ name: 'API Status', status: 'PASSED' });
+      } catch (error) {
+        console.log(`   ❌ Error: ${error.message}`);
+        tests.push({ name: 'API Status', status: 'FAILED', error: error.message });
+      }
+
+      console.log('\n' + '─'.repeat(60));
+      console.log('\n📊 Resumen de Tests:\n');
+      
+      const passed = tests.filter(t => t.status === 'PASSED').length;
+      const failed = tests.filter(t => t.status === 'FAILED').length;
+
+      tests.forEach(test => {
+        const icon = test.status === 'PASSED' ? '✅' : '❌';
+        console.log(`   ${icon} ${test.name}: ${test.status}`);
+        if (test.error) {
+          console.log(`      Error: ${test.error}`);
+        }
+      });
+
+      console.log(`\n   Total: ${tests.length} | Passed: ${passed} | Failed: ${failed}\n`);
+
+      return { tests, passed, failed, total: tests.length };
+
+    } catch (error) {
+      console.error('❌ Error en testing:', error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * Ejecutar todo el proceso
+   */
+  async run(options = {}) {
+    const {
+      syncApi = true,
+      getCompetitionType = true,
+      fillTeams = true,
+      fillFixtures = true,
+      fillPlayers = false,
+      fillPlayersTeamLimit = 3,
+      runTests = true
+    } = options;
+
+    console.log('\n');
+    console.log('╔═══════════════════════════════════════════════════════╗');
+    console.log('║                                                       ║');
+    console.log('║   SINCRONIZACIÓN Y LLENADO DE BASE DE DATOS          ║');
+    console.log('║   Fantasy Fútbol Bolivia                             ║');
+    console.log('║                                                       ║');
+    console.log('╚═══════════════════════════════════════════════════════╝');
+    console.log('');
+
+    const startTime = Date.now();
+
+    try {
+      // Paso 1: Sincronizar API
+      if (syncApi) {
+        await this.syncApiCounter();
+      }
+
+      // Paso 2: Obtener tipo de competición
+      if (getCompetitionType) {
+        await this.fetchCompetitionType();
+      }
+
+      // Paso 3: Llenar equipos
+      if (fillTeams) {
+        await this.fillTeams();
+      }
+
+      // Paso 4: Llenar fixtures
+      if (fillFixtures) {
+        await this.fillFixtures();
+      }
+
+      // Paso 5: Llenar jugadores (opcional)
+      if (fillPlayers) {
+        await this.fillPlayers(fillPlayersTeamLimit);
+      }
+
+      // Paso 6: Testing
+      if (runTests) {
+        const testResults = await this.testEndpoints();
+        this.results.tests = testResults;
+      }
+
+      // Resumen final
+      const duration = ((Date.now() - startTime) / 1000).toFixed(2);
+
+      console.log('\n' + '═'.repeat(60));
+      console.log('\n✨ PROCESO COMPLETADO EXITOSAMENTE\n');
+      console.log('📊 Resumen:');
+      
+      if (this.results.apiSync) {
+        console.log(`\n   API Sync:`);
+        console.log(`   - Fuente: ${this.results.apiSync.source}`);
+        console.log(`   - Llamadas restantes: ${this.results.apiSync.remaining}`);
+      }
+
+      if (this.results.competitionType) {
+        console.log(`\n   Competición:`);
+        console.log(`   - Tipo: ${this.results.competitionType.type}`);
+      }
+
+      if (this.results.teams && !this.results.teams.skipped) {
+        console.log(`\n   Equipos:`);
+        console.log(`   - Total: ${this.results.teams.count}`);
+      }
+
+      if (this.results.fixtures) {
+        console.log(`\n   Fixtures:`);
+        console.log(`   - Total: ${this.results.fixtures.count}`);
+      }
+
+      if (this.results.players && !this.results.players.skipped) {
+        console.log(`\n   Jugadores:`);
+        console.log(`   - Total: ${this.results.players.count}`);
+      }
+
+      if (this.results.tests) {
+        console.log(`\n   Tests:`);
+        console.log(`   - Passed: ${this.results.tests.passed}/${this.results.tests.total}`);
+      }
+
+      console.log(`\n⏱️  Duración total: ${duration}s`);
+      
+      if (this.results.errors.length > 0) {
+        console.log(`\n⚠️  Errores encontrados: ${this.results.errors.length}`);
+        this.results.errors.forEach((err, i) => {
+          console.log(`   ${i + 1}. ${err.step}: ${err.error}`);
+        });
+      }
+
+      console.log('\n' + '═'.repeat(60) + '\n');
+
+      return this.results;
+
+    } catch (error) {
+      console.error('\n❌ Error fatal en el proceso:', error.message);
+      console.error(error.stack);
+      throw error;
+    } finally {
+      await prisma.$disconnect();
+    }
+  }
+}
+
+// Ejecutar si se llama directamente
+if (require.main === module) {
+  const sync = new DatabaseSyncAndFill();
+  
+  // Opciones por defecto (puedes modificarlas según necesites)
+  const options = {
+    syncApi: true,
+    getCompetitionType: true,
+    fillTeams: true,
+    fillFixtures: true,
+    fillPlayers: false,  // ⚠️ Cambiar a true si quieres llenar jugadores (consume muchas llamadas)
+    fillPlayersTeamLimit: 3,  // Solo procesar 3 equipos para testing
+    runTests: true
+  };
+
+  sync.run(options)
+    .then(() => {
+      console.log('✅ Script finalizado exitosamente');
+      process.exit(0);
+    })
+    .catch((error) => {
+      console.error('❌ Script finalizado con errores');
+      process.exit(1);
+    });
+}
+
+module.exports = DatabaseSyncAndFill;

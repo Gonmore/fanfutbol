@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log
+logs
+backups
+.env
+.env.*
+coverage
+.git
+.gitignore
+Dockerfile
+tests
+docs

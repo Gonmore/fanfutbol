@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+dist/
+build/
+.expo/
+.turbo/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!.env.docker.local.example
+!**/.env.example
+
+# Logs and runtime data
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python / misc caches
+__pycache__/
+.pytest_cache/
+
+# Project-specific generated data
+backend/backups/
+backend/logs/
+web/dist/
+mobile/.expo/

@@ -1,0 +1,138 @@
+services:
+  backend-fanfutbol:
+    image: gonmore14/backend-fanfutbol:${APP_VERSION:-latest}
+    container_name: backend-fanfutbol
+    restart: always
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      PORT: ${BACKEND_INTERNAL_PORT:-3001}
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:?set API_FOOTBALL_KEY in .env}
+      API_FOOTBALL_HOST: ${API_FOOTBALL_HOST:-v3.football.api-sports.io}
+      API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
+      API_PLAN: ${API_PLAN:-free}
+      DAILY_CALLS_LIMIT: ${DAILY_CALLS_LIMIT:-100}
+      API_DAILY_LIMIT: ${API_DAILY_LIMIT:-100}
+      API_MINUTE_LIMIT: ${API_MINUTE_LIMIT:-10}
+      LEAGUE: ${LEAGUE:-bolivian_professional}
+      LEAGUE_ID: ${LEAGUE_ID:-344}
+      SEASON: ${SEASON:-2026}
+      COUNTRY: ${COUNTRY:-Bolivia}
+      ENABLE_ORCHESTRATOR: ${ENABLE_ORCHESTRATOR:-1}
+      ENABLE_LIVE_TRACKING: ${ENABLE_LIVE_TRACKING:-true}
+      TRANSFERS_CLOSE_MINUTES: ${TRANSFERS_CLOSE_MINUTES:-10}
+      LIVE_SYNC_INTERVAL: ${LIVE_SYNC_INTERVAL:-5}
+      CACHE_TTL: ${CACHE_TTL:-3600}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CORS_ORIGIN: ${CORS_ORIGIN:?set CORS_ORIGIN in .env}
+      RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-15}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-300}
+      SYNC_LOOKAHEAD_DAYS: ${SYNC_LOOKAHEAD_DAYS:-21}
+      LINEUP_SYNC_WINDOW_MINUTES: ${LINEUP_SYNC_WINDOW_MINUTES:-75}
+    ports:
+      - "${BACKEND_PORT:-3001}:${BACKEND_INTERNAL_PORT:-3001}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || '3001') + '/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - red-interna
+
+  backend-migrate:
+    image: gonmore14/backend-fanfutbol:${APP_VERSION:-latest}
+    container_name: backend-fanfutbol-migrate
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      NODE_ENV: production
+    command: ["sh", "-lc", "npm run db:migrate:deploy"]
+    networks:
+      - red-interna
+    profiles: ["tools"]
+
+  backend-admin-ensure:
+    image: gonmore14/backend-fanfutbol:${APP_VERSION:-latest}
+    container_name: backend-fanfutbol-admin-ensure
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@fanfutbol.com}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      ADMIN_FIRST_NAME: ${ADMIN_FIRST_NAME:-Admin}
+      ADMIN_LAST_NAME: ${ADMIN_LAST_NAME:-FanFutBol}
+      ADMIN_COUNTRY: ${ADMIN_COUNTRY:-Bolivia}
+    command: ["sh", "-lc", "npm run admin:ensure"]
+    networks:
+      - red-interna
+    profiles: ["tools"]
+
+  backend-bootstrap:
+    image: gonmore14/backend-fanfutbol:${APP_VERSION:-latest}
+    container_name: backend-fanfutbol-bootstrap
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:?set API_FOOTBALL_KEY in .env}
+      API_FOOTBALL_HOST: ${API_FOOTBALL_HOST:-v3.football.api-sports.io}
+      API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
+      DAILY_CALLS_LIMIT: ${DAILY_CALLS_LIMIT:-100}
+      API_DAILY_LIMIT: ${API_DAILY_LIMIT:-100}
+      API_MINUTE_LIMIT: ${API_MINUTE_LIMIT:-10}
+      LEAGUE_ID: ${LEAGUE_ID:-344}
+      SEASON: ${SEASON:-2026}
+      SYNC_LOOKAHEAD_DAYS: ${SYNC_LOOKAHEAD_DAYS:-21}
+      LINEUP_SYNC_WINDOW_MINUTES: ${LINEUP_SYNC_WINDOW_MINUTES:-75}
+    command: ["sh", "-lc", "npm run league:bootstrap"]
+    networks:
+      - red-interna
+    profiles: ["tools"]
+
+  backend-daily:
+    image: gonmore14/backend-fanfutbol:${APP_VERSION:-latest}
+    container_name: backend-fanfutbol-daily
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:?set API_FOOTBALL_KEY in .env}
+      API_FOOTBALL_HOST: ${API_FOOTBALL_HOST:-v3.football.api-sports.io}
+      API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
+      DAILY_CALLS_LIMIT: ${DAILY_CALLS_LIMIT:-100}
+      API_DAILY_LIMIT: ${API_DAILY_LIMIT:-100}
+      API_MINUTE_LIMIT: ${API_MINUTE_LIMIT:-10}
+      LEAGUE_ID: ${LEAGUE_ID:-344}
+      SEASON: ${SEASON:-2026}
+      SYNC_LOOKAHEAD_DAYS: ${SYNC_LOOKAHEAD_DAYS:-21}
+      LINEUP_SYNC_WINDOW_MINUTES: ${LINEUP_SYNC_WINDOW_MINUTES:-75}
+    command: ["sh", "-lc", "npm run league:daily"]
+    networks:
+      - red-interna
+    profiles: ["tools"]
+
+  frontend-fanfutbol:
+    image: gonmore14/frontend-fanfutbol:${APP_VERSION:-latest}
+    container_name: frontend-fanfutbol
+    restart: always
+    depends_on:
+      backend-fanfutbol:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    networks:
+      - red-interna
+
+networks:
+  red-interna:
+    name: red-interna
+    external: true

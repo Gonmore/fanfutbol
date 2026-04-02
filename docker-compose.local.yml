@@ -1,0 +1,139 @@
+services:
+  backend-db-bootstrap:
+    image: postgres:16-alpine
+    container_name: fanfutbol-db-bootstrap
+    restart: "no"
+    environment:
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres}
+      PGHOST: ${POSTGRES_SERVER_HOST:-postgres-local}
+      PGPORT: ${POSTGRES_SERVER_PORT:-5432}
+      PGUSER: ${POSTGRES_ADMIN_USER:-postgres}
+      FANFUTBOL_DB_NAME: ${POSTGRES_DB:-fantasybolivia}
+    command:
+      - sh
+      - -lc
+      - >
+        until pg_isready -h "$$PGHOST" -p "$$PGPORT" -U "$$PGUSER" -d postgres; do
+          echo "Esperando conexion con $$PGHOST...";
+          sleep 2;
+        done;
+        if psql -h "$$PGHOST" -p "$$PGPORT" -U "$$PGUSER" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$$FANFUTBOL_DB_NAME'" | grep -q 1; then
+          echo "Base $$FANFUTBOL_DB_NAME ya existe";
+        else
+          echo "Creando base $$FANFUTBOL_DB_NAME";
+          psql -h "$$PGHOST" -p "$$PGPORT" -U "$$PGUSER" -d postgres -c "CREATE DATABASE \"$$FANFUTBOL_DB_NAME\"";
+        fi
+    networks:
+      - red-compartida
+
+  backend-migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fanfutbol-backend-migrate
+    restart: "no"
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+      - backend-node-modules:/app/node_modules
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-postgres}:${POSTGRES_APP_PASSWORD_ENCODED:-postgres}@${POSTGRES_SERVER_HOST:-postgres-local}:${POSTGRES_SERVER_PORT:-5432}/${POSTGRES_DB:-fantasybolivia}
+      NODE_ENV: development
+    command: ["sh", "-lc", "npm ci && npm run db:migrate:deploy"]
+    depends_on:
+      backend-db-bootstrap:
+        condition: service_completed_successfully
+    networks:
+      - red-compartida
+
+  backend-fanfutbol:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fanfutbol-backend-dev
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+      - backend-node-modules:/app/node_modules
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-postgres}:${POSTGRES_APP_PASSWORD_ENCODED:-postgres}@${POSTGRES_SERVER_HOST:-postgres-local}:${POSTGRES_SERVER_PORT:-5432}/${POSTGRES_DB:-fantasybolivia}
+      HOST: 0.0.0.0
+      PORT: ${BACKEND_INTERNAL_PORT:-3001}
+      NODE_ENV: development
+      ENABLE_ORCHESTRATOR: ${ENABLE_ORCHESTRATOR:-0}
+    command: ["sh", "-lc", "npm ci && npm run dev -- --legacy-watch"]
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${BACKEND_PORT:-3001}:${BACKEND_INTERNAL_PORT:-3001}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || '3001') + '/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - red-compartida
+
+  backend-init-data:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fanfutbol-backend-init-data
+    restart: "no"
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+      - backend-node-modules:/app/node_modules
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-postgres}:${POSTGRES_APP_PASSWORD_ENCODED:-postgres}@${POSTGRES_SERVER_HOST:-postgres-local}:${POSTGRES_SERVER_PORT:-5432}/${POSTGRES_DB:-fantasybolivia}
+      NODE_ENV: development
+    command: ["sh", "-lc", "npm ci && npm run init-data"]
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+    networks:
+      - red-compartida
+    profiles: ["tools"]
+
+  frontend-fanfutbol:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: fanfutbol-web-dev
+    working_dir: /app
+    volumes:
+      - ./web:/app
+      - web-node-modules:/app/node_modules
+    env_file:
+      - ./web/.env
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:3001/api}
+      CHOKIDAR_USEPOLLING: "true"
+      CHOKIDAR_INTERVAL: "250"
+      NODE_ENV: development
+      NPM_CONFIG_PRODUCTION: "false"
+    command: ["sh", "-lc", "npm ci && npm run dev -- --host 0.0.0.0 --port ${WEB_INTERNAL_PORT:-3000} --strictPort"]
+    depends_on:
+      backend-fanfutbol:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:${WEB_INTERNAL_PORT:-3000}"
+    networks:
+      - red-compartida
+
+networks:
+  red-compartida:
+    name: ${DOCKER_SHARED_NETWORK:-red-desarrollo}
+    external: true
+
+volumes:
+  backend-node-modules:
+  web-node-modules:

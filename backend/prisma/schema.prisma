@@ -1,0 +1,625 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String                 @id @default(cuid())
+  email              String                 @unique
+  username           String                 @unique
+  password           String
+  firstName          String?
+  lastName           String?
+  avatar             String?
+  favoriteTeamId     String?
+  isAdmin            Boolean                @default(false)
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  country            String?
+  fantasyTeams       FantasyTeam[]
+  leagueMemberships  LeagueMembership[]
+  leagueRoundHistory LeagueRoundHistory[]
+  teamRoundHistory   UserTeamRoundHistory[]
+  notifications      Notification[]
+  favoriteTeam       Team?                  @relation(fields: [favoriteTeamId], references: [id])
+
+  @@map("users")
+}
+
+model League {
+  id        String   @id @default(cuid())
+  apiId     Int      @unique
+  name      String
+  country   String
+  logo      String?
+  flag      String?
+  season    Int
+  current   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("leagues")
+}
+
+model FantasyLeague {
+  id           String               @id @default(cuid())
+  name         String
+  description  String?
+  isPublic     Boolean              @default(true)
+  maxMembers   Int                  @default(50)
+  password     String?
+  createdBy    String
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  country      String?
+  entryFee     Float                @default(0)
+  prizePool    Float                @default(0)
+  status       FantasyLeagueStatus  @default(ACTIVE)
+  type         FantasyLeagueType    @default(CUSTOM)
+  members      LeagueMembership[]
+  roundHistory LeagueRoundHistory[]
+  invites      LeagueInvite[]
+
+  @@map("fantasy_leagues")
+}
+
+model LeagueMembership {
+  id              String        @id @default(cuid())
+  userId          String
+  fantasyLeagueId String
+  joinedAt        DateTime      @default(now())
+  currentRank     Int?
+  isActive        Boolean       @default(true)
+  totalPoints     Float         @default(0)
+  teamName        String?
+  fantasyLeague   FantasyLeague @relation(fields: [fantasyLeagueId], references: [id])
+  user            User          @relation(fields: [userId], references: [id])
+
+  @@unique([userId, fantasyLeagueId])
+  @@map("league_memberships")
+}
+
+model LeagueInvite {
+  id              String        @id @default(cuid())
+  code            String        @unique
+  fantasyLeagueId String
+  createdBy       String
+  expiresAt       DateTime
+  maxUses         Int?          @default(1)
+  usesCount       Int           @default(0)
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  fantasyLeague   FantasyLeague @relation(fields: [fantasyLeagueId], references: [id])
+
+  @@index([code])
+  @@index([fantasyLeagueId])
+  @@map("league_invites")
+}
+
+model Team {
+  id           String    @id @default(cuid())
+  apiId        Int       @unique
+  name         String
+  code         String?
+  country      String?
+  founded      Int?
+  logo         String?
+  national     Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  awayFixtures Fixture[] @relation("AwayTeam")
+  homeFixtures Fixture[] @relation("HomeTeam")
+  players      Player[]
+  customLogo   TeamLogo?
+  favoriteUsers User[]
+
+  @@map("teams")
+}
+
+model Player {
+  id                 String                @id @default(cuid())
+  apiId              Int                   @unique
+  name               String
+  firstname          String?
+  lastname           String?
+  age                Int?
+  birth              DateTime?
+  nationality        String?
+  height             String?
+  weight             String?
+  photo              String?
+  position           Position
+  teamId             String
+  appearances        Int                   @default(0)
+  goals              Int                   @default(0)
+  assists            Int                   @default(0)
+  yellowCards        Int                   @default(0)
+  redCards           Int                   @default(0)
+  price              Float                 @default(8.0)
+  totalPoints        Int                   @default(0)
+  form               Float                 @default(0.0)
+  priceChangeHistory Json?
+  lastPriceUpdate    DateTime?
+  gamesWithoutPlay   Int                   @default(0)
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  fantasySelections  FantasySelection[]
+  roundHistory       PlayerRoundHistory[]
+  playerStats        PlayerStats[]
+  priceHistory       PlayerPriceHistory[]
+  team               Team                  @relation(fields: [teamId], references: [id])
+  transfersIn        Transfer[]            @relation("PlayerIn")
+  transfersOut       Transfer[]            @relation("PlayerOut")
+  lineups            Lineup[]
+  fixtureEvents      FixtureEvent[]
+
+  @@map("players")
+}
+
+model Fixture {
+  id           String               @id @default(cuid())
+  apiId        Int                  @unique
+  date         DateTime
+  status       String
+  round        String?
+  venue        String?
+  referee      String?
+  homeScore    Int?
+  awayScore    Int?
+  homeTeamId   String
+  awayTeamId   String
+  gameDayId    String?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  events       FixtureEvent[]
+  awayTeam     Team                 @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  homeTeam     Team                 @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  gameDay      GameDay?             @relation(fields: [gameDayId], references: [id])
+  roundHistory PlayerRoundHistory[]
+  playerStats  PlayerStats[]
+  lineups      Lineup[]
+
+  @@map("fixtures")
+}
+
+model FixtureEvent {
+  id         String    @id @default(cuid())
+  type       String    // GOAL, YELLOW_CARD, RED_CARD, OWN_GOAL, SUBSTITUTION, OTHER
+  elapsed    Int       // minuto del evento
+  detail     String?   // detalles adicionales del evento
+  team       String    // nombre del equipo
+  playerId   String?   // ID del jugador (opcional porque algunos eventos no tienen jugador)
+  playerName String    // nombre del jugador
+  comments   String?   // comentarios adicionales
+  fixtureId  String
+  createdAt  DateTime  @default(now())
+  fixture    Fixture   @relation(fields: [fixtureId], references: [id])
+  player     Player?   @relation(fields: [playerId], references: [id])
+
+  @@unique([fixtureId, type, elapsed, playerId])
+  @@map("fixture_events")
+}
+
+model PlayerStats {
+  id              String   @id @default(cuid())
+  playerId        String
+  fixtureId       String
+  minutesPlayed   Int      @default(0)
+  goals           Int      @default(0)
+  assists         Int      @default(0)
+  yellowCards     Int      @default(0)
+  redCards        Int      @default(0)
+  ownGoals        Int      @default(0)
+  penaltiesMissed Int      @default(0)
+  saves           Int      @default(0)
+  cleanSheet      Boolean  @default(false)
+  tackles         Int      @default(0)
+  interceptions   Int      @default(0)
+  blocks          Int      @default(0)
+  fantasyPoints   Float    @default(0.0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  fixture         Fixture  @relation(fields: [fixtureId], references: [id])
+  player          Player   @relation(fields: [playerId], references: [id])
+
+  @@unique([playerId, fixtureId])
+  @@map("player_stats")
+}
+
+model FantasyTeam {
+  id           String                 @id @default(cuid())
+  name         String
+  budget       Float                  @default(110.0)
+  totalValue   Float                  @default(0.0)
+  totalPoints  Int                    @default(0)
+  userId       String
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  defenders    Int                    @default(5)
+  formation    Formation              @default(FORMATION_4_4_2)
+  forwards     Int                    @default(3)
+  goalkeepers  Int                    @default(2)
+  midfielders  Int                    @default(5)
+  isLocked     Boolean                @default(false)
+  lockedAt     DateTime?
+  lockedRound  String?
+  transfersUsedThisWeek Int           @default(0)
+  currentGameWeek       String?
+  selections   FantasySelection[]
+  user         User                   @relation(fields: [userId], references: [id])
+  transfers    Transfer[]
+  roundHistory UserTeamRoundHistory[]
+
+  @@map("fantasy_teams")
+}
+
+model FantasySelection {
+  id            String      @id @default(cuid())
+  isCaptain     Boolean     @default(false)
+  isViceCaptain Boolean     @default(false)
+  isStarting    Boolean     @default(false)
+  purchasePrice Float
+  fantasyTeamId String
+  playerId      String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  position      Int?
+  fantasyTeam   FantasyTeam @relation(fields: [fantasyTeamId], references: [id])
+  player        Player      @relation(fields: [playerId], references: [id])
+
+  @@unique([fantasyTeamId, playerId])
+  @@map("fantasy_selections")
+}
+
+model Transfer {
+  id            String       @id @default(cuid())
+  type          TransferType
+  cost          Float        @default(0.0)
+  fantasyTeamId String
+  playerOutId   String?
+  playerInId    String?
+  createdAt     DateTime     @default(now())
+  fantasyTeam   FantasyTeam  @relation(fields: [fantasyTeamId], references: [id])
+  playerIn      Player?      @relation("PlayerIn", fields: [playerInId], references: [id])
+  playerOut     Player?      @relation("PlayerOut", fields: [playerOutId], references: [id])
+
+  @@map("transfers")
+}
+
+model ApiCallLog {
+  id        String   @id @default(cuid())
+  endpoint  String
+  method    String   @default("GET")
+  status    Int
+  callsUsed Int      @default(1)
+  date      DateTime @default(now())
+  priority  Int?     @default(2)
+
+  @@map("api_call_logs")
+}
+
+model ApiCache {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  data      String
+  type      String
+  createdAt DateTime @default(now())
+
+  @@map("api_cache")
+}
+
+model ApiCalibration {
+  id         String   @id @default(cuid())
+  date       String   @unique
+  realUsage  Int
+  localUsage Int
+  difference Int
+  accuracy   Float
+  lastCheck  DateTime @default(now())
+
+  @@map("api_calibration")
+}
+
+model AppSettings {
+  id          String         @id @default(cuid())
+  key         String         @unique
+  value       String
+  type        AppSettingType
+  description String?
+  updatedBy   String
+  updatedAt   DateTime       @default(now())
+
+  @@map("app_settings")
+}
+
+model TeamLogo {
+  id         String   @id @default(cuid())
+  teamId     String   @unique
+  logoUrl    String
+  uploadedBy String
+  uploadedAt DateTime @default(now())
+  team       Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@map("team_logos")
+}
+
+model Sponsor {
+  id        String   @id @default(cuid())
+  name      String
+  logo      String?
+  url       String?
+  position  Int      @default(1)
+  isActive  Boolean  @default(true)
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("sponsors")
+}
+
+model PlayerRoundHistory {
+  id             String   @id @default(cuid())
+  playerId       String
+  fixtureId      String
+  round          String
+  season         Int
+  minutesPlayed  Int      @default(0)
+  goals          Int      @default(0)
+  assists        Int      @default(0)
+  yellowCards    Int      @default(0)
+  redCards       Int      @default(0)
+  ownGoals       Int      @default(0)
+  saves          Int      @default(0)
+  cleanSheet     Boolean  @default(false)
+  points         Float    @default(0.0)
+  calculatedFrom String
+  calculatedAt   DateTime @default(now())
+  fixture        Fixture  @relation(fields: [fixtureId], references: [id])
+  player         Player   @relation(fields: [playerId], references: [id])
+
+  @@unique([playerId, fixtureId])
+  @@index([playerId, round, season])
+  @@index([round, season])
+  @@map("player_round_history")
+}
+
+model UserTeamRoundHistory {
+  id            String      @id @default(cuid())
+  userId        String
+  fantasyTeamId String
+  round         String
+  season        Int
+  weekPoints    Float       @default(0.0)
+  totalPoints   Float       @default(0.0)
+  teamValue     Float       @default(0.0)
+  formation     Formation   @default(FORMATION_4_4_2)
+  lineup        Json
+  bench         Json
+  transfersMade Int         @default(0)
+  wildcardUsed  Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  fantasyTeam   FantasyTeam @relation(fields: [fantasyTeamId], references: [id])
+  user          User        @relation(fields: [userId], references: [id])
+
+  @@unique([fantasyTeamId, round, season])
+  @@index([userId, round, season])
+  @@index([round, season])
+  @@map("user_team_round_history")
+}
+
+model LeagueRoundHistory {
+  id              String        @id @default(cuid())
+  fantasyLeagueId String
+  userId          String
+  round           String
+  season          Int
+  weekPoints      Float         @default(0.0)
+  totalPoints     Float         @default(0.0)
+  position        Int
+  positionChange  Int           @default(0)
+  teamValue       Float         @default(0.0)
+  createdAt       DateTime      @default(now())
+  fantasyLeague   FantasyLeague @relation(fields: [fantasyLeagueId], references: [id])
+  user            User          @relation(fields: [userId], references: [id])
+
+  @@unique([fantasyLeagueId, userId, round, season])
+  @@index([fantasyLeagueId, round, season])
+  @@index([userId, round, season])
+  @@map("league_round_history")
+}
+
+model Round {
+  id          String      @id @default(cuid())
+  name        String
+  season      Int
+  number      Int
+  startDate   DateTime
+  endDate     DateTime
+  deadline    DateTime
+  status      RoundStatus @default(PENDING)
+  isProcessed Boolean     @default(false)
+  processedAt DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([name, season])
+  @@index([season, number])
+  @@index([status])
+  @@map("rounds")
+}
+
+model PlayerPriceHistory {
+  id        String   @id @default(cuid())
+  playerId  String
+  round     String
+  season    Int
+  oldPrice  Float
+  newPrice  Float
+  change    Float    // Diferencia (positivo = subió, negativo = bajó)
+  reason    String?  // "ROUND_PERFORMANCE", "FORM_ADJUSTMENT", "MANUAL"
+  createdAt DateTime @default(now())
+  player    Player   @relation(fields: [playerId], references: [id])
+
+  @@unique([playerId, round, season])
+  @@index([playerId])
+  @@index([round, season])
+  @@map("player_price_history")
+}
+
+model GameDay {
+  id              String        @id @default(cuid())
+  date            DateTime
+  round           String
+  season          Int
+  isGameDay       Boolean       @default(true)
+  firstKickoff    DateTime?
+  lastKickoff     DateTime?
+  status          GameDayStatus @default(PENDING)
+  transfersClosed Boolean       @default(false)
+  closedAt        DateTime?
+  processedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  fixtures        Fixture[]
+
+  @@unique([date, round, season])
+  @@index([date])
+  @@index([status])
+  @@map("game_days")
+}
+
+model Lineup {
+  id         String   @id @default(cuid())
+  fixtureId  String
+  teamApiId  Int
+  playerId   String
+  position   String?
+  grid       String?
+  isStarter  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  fixture    Fixture  @relation(fields: [fixtureId], references: [id])
+  player     Player   @relation(fields: [playerId], references: [id])
+
+  @@unique([fixtureId, playerId])
+  @@index([fixtureId])
+  @@index([playerId])
+  @@map("lineups")
+}
+
+enum FantasyLeagueType {
+  GENERAL
+  CUSTOM
+  PRIVATE
+  TOURNAMENT
+}
+
+enum FantasyLeagueStatus {
+  ACTIVE
+  INACTIVE
+  COMPLETED
+}
+
+enum Position {
+  GOALKEEPER
+  DEFENDER
+  MIDFIELDER
+  FORWARD
+}
+
+enum EventType {
+  GOAL
+  YELLOW_CARD
+  RED_CARD
+  SUBSTITUTION
+  PENALTY
+  OWN_GOAL
+  ASSIST
+  SAVE
+}
+
+enum TransferType {
+  FREE
+  PAID
+}
+
+enum Formation {
+  FORMATION_3_4_3
+  FORMATION_3_5_2
+  FORMATION_4_3_3
+  FORMATION_4_4_2
+  FORMATION_4_5_1
+  FORMATION_5_3_2
+  FORMATION_5_4_1
+}
+
+enum AppSettingType {
+  COLOR
+  IMAGE
+  TEXT
+  NUMBER
+  BOOLEAN
+}
+
+enum RoundStatus {
+  PENDING
+  ACTIVE
+  COMPLETED
+  PROCESSING
+}
+
+enum GameDayStatus {
+  PENDING
+  TRANSFERS_OPEN
+  TRANSFERS_CLOSED
+  IN_PROGRESS
+  CALCULATING
+  COMPLETED
+}
+
+enum NotificationType {
+  TRANSFER_DEADLINE
+  MATCH_STARTED
+  MATCH_FINISHED
+  IDEAL_ELEVEN
+  PRICE_CHANGE
+  RANKING_UPDATE
+  ROUND_COMPLETED
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  read      Boolean          @default(false)
+  data      Json?
+  createdAt DateTime         @default(now())
+  
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, read])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model SyncLog {
+  id          String    @id @default(cuid())
+  type        String    // 'MAINTENANCE', 'GAME_DAY', 'LIVE_MATCH', etc.
+  status      String    // 'IN_PROGRESS', 'COMPLETED', 'FAILED'
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  duration    Int?      // Duración en segundos
+  error       String?   // Mensaje de error si falló
+  metadata    Json?     // Info adicional (fixtures sincronizados, etc.)
+  createdAt   DateTime  @default(now())
+
+  @@index([type, status])
+  @@index([createdAt])
+  @@map("sync_logs")
+}
